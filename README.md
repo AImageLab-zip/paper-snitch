@@ -323,7 +323,7 @@ Wait for database to be healthy, then run migrations:
 
 ```bash
 # Check if MySQL is ready
-docker exec mysql-dev mariadb -u papersnitch -ppapersnitch -e "SELECT 1"
+docker exec mysql-dev mariadb -u papersnitch -p"$DB_PASSWORD" -e "SELECT 1"
 
 # Run Django migrations
 docker exec django-web-dev python manage.py migrate
@@ -450,7 +450,7 @@ http://localhost:8000/admin/workflow_engine/workflowrun/
 Or query the database:
 
 ```bash
-docker exec -it mysql-dev mariadb -u papersnitch -ppapersnitch papersnitch
+docker exec -it mysql-dev mariadb -u papersnitch -p"$DB_PASSWORD" papersnitch
 
 # Check workflow status
 SELECT id, status, started_at, completed_at 

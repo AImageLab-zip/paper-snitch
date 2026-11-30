@@ -16,7 +16,7 @@ services:
       - ./media_${STACK_SUFFIX:-dev}:/app/media
       - /var/run/docker.sock:/var/run/docker.sock
     ports:
-      - "${DJANGO_PORT:-8000}:8000"
+      - "127.0.0.1:${DJANGO_PORT:-8000}:8000"
     depends_on:
       mysql:
         condition: service_healthy
@@ -43,7 +43,7 @@ services:
     container_name: mysql-${STACK_SUFFIX:-dev}
     image: mariadb:11.7
     ports:
-      - "${MYSQL_PORT:-3306}:3306"
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
@@ -63,7 +63,7 @@ services:
     image: redis:7-alpine
     container_name: redis-${STACK_SUFFIX:-dev}
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis-data:/data
   celery-worker:
@@ -121,7 +121,7 @@ services:
     container_name: grobid-${STACK_SUFFIX:-dev}
     init: true
     ports:
-      - "${GROBID_PORT:-8070}:8070"
+      - "127.0.0.1:${GROBID_PORT:-8070}:8070"
     ulimits:
       core: 0
     restart: unless-stopped
