@@ -9,7 +9,8 @@ import subprocess
 import os
 import json
 from pathlib import Path
-import shutil
+import urllib.error
+import urllib.request
 import struct
 
 from .models import Document, Annotation, AnnotationCategory
@@ -56,50 +57,8 @@ def upload_document(request):
     return render(request, "annotator/upload.html", {"form": form})
 
 
-def _container_mounts():
-    """Bind mounts of the container we run in, as [(destination, source)], longest first."""
-    import socket
-
-    result = subprocess.run(
-        ["docker", "inspect", socket.gethostname(), "--format", "{{json .Mounts}}"],
-        capture_output=True, text=True, check=True, timeout=15,
-    )
-    mounts = json.loads(result.stdout or "[]")
-    pairs = [(m["Destination"].rstrip("/"), m["Source"]) for m in mounts if m.get("Source")]
-    return sorted(pairs, key=lambda p: len(p[0]), reverse=True)
-
-
-def _host_path(container_path):
-    """
-    Translate a path inside this container to the corresponding host path, so
-    sibling containers started through the docker socket can mount it.
-
-    Uses the container's real mounts (independent of the directory compose was
-    started from); falls back to HOST_PROJECT_PATH + STACK_SUFFIX.
-    """
-    from django.conf import settings
-
-    try:
-        for dest, source in _container_mounts():
-            if container_path == dest or container_path.startswith(dest + "/"):
-                return source + container_path[len(dest):]
-    except Exception as e:
-        logger.warning(f"Could not inspect container mounts, using HOST_PROJECT_PATH: {e}")
-
-    host_project_path = os.environ.get("HOST_PROJECT_PATH")
-    if not host_project_path:
-        return None
-    # Inside the container media lives at /app/media; on the host it is
-    # media_${STACK_SUFFIX} in dev and media in prod.
-    stack_suffix = os.environ.get("STACK_SUFFIX", "")
-    rel_path = os.path.relpath(container_path, settings.BASE_DIR)
-    if stack_suffix and rel_path.startswith("media/"):
-        rel_path = rel_path.replace("media/", f"media_{stack_suffix}/", 1)
-    return os.path.join(host_project_path, rel_path)
-
-
 def convert_pdf_to_html(document):
-    """Convert PDF to HTML using pdf2htmlEX via Docker (with fallback to pypdf)"""
+    """Convert PDF to HTML using the pdf2htmlEX sidecar service (with fallback to pypdf)"""
     from django.conf import settings
 
     # Get paths
@@ -112,86 +71,51 @@ def convert_pdf_to_html(document):
     output_filename = f"{base_name}_{document.pk}.html"
     output_path = os.path.join(output_dir, output_filename)
 
-    # Try pdf2htmlEX via Docker first (preserves style)
-    docker_available = shutil.which("docker") is not None
-    host_pdf_dir = _host_path(os.path.dirname(pdf_path)) if docker_available else None
-    host_output_dir = _host_path(output_dir) if docker_available else None
-    if host_pdf_dir and host_output_dir:
+    # Try pdf2htmlEX first (preserves style). It runs in the pdf2htmlex sidecar
+    # service, which shares the media volume, so no Docker socket is needed.
+    service_url = os.environ.get("PDF2HTMLEX_URL", "http://pdf2htmlex:8080").rstrip("/")
+    try:
+        payload = json.dumps(
+            {"pdf": pdf_path, "dest_dir": output_dir, "output": output_filename}
+        ).encode()
+        req = urllib.request.Request(
+            f"{service_url}/convert",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        logger.info(f"pdf2htmlEX conversion via {service_url}: {pdf_path} -> {output_path}")
         try:
-            host_pdf_path = os.path.join(host_pdf_dir, os.path.basename(pdf_path))
-            pdf_filename = os.path.basename(pdf_path)
+            with urllib.request.urlopen(req, timeout=130) as resp:
+                json.loads(resp.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")
+            try:
+                detail = json.loads(detail).get("error", detail)
+            except ValueError:
+                pass
+            raise RuntimeError(f"pdf2htmlEX service error {e.code}: {detail}") from e
 
-            # Log paths for debugging
-            logger.info(f"PDF conversion paths:")
-            logger.info(f"  Container PDF path: {pdf_path}")
-            logger.info(f"  Host PDF path: {host_pdf_path}")
-            logger.info(f"  Host PDF dir: {host_pdf_dir}")
-            logger.info(f"  PDF filename: {pdf_filename}")
-            logger.info(f"  Host output dir: {host_output_dir}")
+        # Update document with HTML file path
+        relative_path = os.path.join("htmls", output_filename)
+        document.html_file = relative_path
+        document.converted_at = timezone.now()
+        document.conversion_status = "success"
+        document.conversion_error = None
+        document.save()
 
-            DOCKER_IMAGE = (
-                "pdf2htmlex/pdf2htmlex:0.18.8.rc2-master-20200820-ubuntu-20.04-x86_64"
-            )
-            cmd = [
-                "docker",
-                "run",
-                "--rm",
-                "-v",
-                f"{host_pdf_dir}:/pdf:ro",
-                "-v",
-                f"{host_output_dir}:/output",
-                DOCKER_IMAGE,
-                "--process-outline",
-                "0",
-                "--zoom",
-                "1.7",
-                "--dest-dir",
-                "/output",
-                f"/pdf/{pdf_filename}",
-                output_filename,
-            ]
+        return output_path
 
-            logger.info(f"Running Docker command: {' '.join(cmd)}")
-
-            result = subprocess.run(
-                cmd, capture_output=True, text=True, check=True, timeout=120
-            )
-
-            # Update document with HTML file path
-            relative_path = os.path.join("htmls", output_filename)
-            document.html_file = relative_path
-            document.converted_at = timezone.now()
-            document.conversion_status = "success"
-            document.conversion_error = None
-            document.save()
-
-            return output_path
-
-        except subprocess.CalledProcessError as e:
-            error_msg = f"Docker conversion failed!\n"
-            error_msg += f"Command: {' '.join(cmd)}\n"
-            error_msg += f"Return code: {e.returncode}\n"
-            error_msg += f"STDOUT: {e.stdout}\n"
-            error_msg += f"STDERR: {e.stderr}"
-            logger.error(error_msg)
-            print(error_msg)
-
-            # Save error to database
-            document.conversion_status = "failed"
-            document.conversion_error = (
-                e.stderr[:500] if e.stderr else f"Docker error (code {e.returncode})"
-            )
-            document.save()
-
-            # Don't raise, fall through to pypdf fallback
-            logger.info("Falling back to pypdf conversion")
-        except Exception as e:
-            error_msg = f"Docker conversion setup failed: {str(e)}"
-            logger.error(error_msg)
-            print(error_msg)
-
-            # Don't save to database, fall through to pypdf fallback
-            logger.info("Falling back to pypdf conversion")
+    except RuntimeError as e:
+        logger.error(f"pdf2htmlEX conversion failed: {e}")
+        document.conversion_status = "failed"
+        document.conversion_error = str(e)[:500]
+        document.save()
+        logger.info("Falling back to pypdf conversion")
+    except Exception as e:
+        # Service unreachable or other setup problem: fall back silently
+        logger.error(f"pdf2htmlEX service unavailable: {e}")
+        logger.info("Falling back to pypdf conversion")
     # Fallback to pypdf if pdf2htmlEX not available or failed
     try:
         from pypdf import PdfReader
@@ -215,7 +139,7 @@ def convert_pdf_to_html(document):
             "</style>",
             "</head>",
             "<body>",
-            '<div class="warning">⚠️ Note: This document was converted using basic text extraction. Install Docker and pull bwits/pdf2htmlex image for better style preservation.</div>',
+            '<div class="warning">⚠️ Note: This document was converted using basic text extraction. The pdf2htmlEX conversion service was unavailable.</div>',
         ]
 
         # Process each page

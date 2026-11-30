@@ -12,9 +12,6 @@ services:
     volumes:
       - ./staticfiles:/app/staticfiles
       - ./media:/app/media
-      - /var/run/docker.sock:/var/run/docker.sock
-    group_add:
-      - "988"
     depends_on:
       mysql:
         condition: service_healthy
@@ -26,6 +23,7 @@ services:
       - HOST_PROJECT_PATH=${PWD}
       - UV_CACHE_DIR=/tmp/uv-cache
       - PYTHONUNBUFFERED=1
+      - PDF2HTMLEX_URL=http://pdf2htmlex:8080
     restart: unless-stopped
 
   celery-worker:
@@ -76,6 +74,13 @@ services:
       - UV_CACHE_DIR=/tmp/uv-cache
       - PYTHONUNBUFFERED=1
       - HOST_PROJECT_PATH=${PWD}
+    restart: unless-stopped
+
+  pdf2htmlex:
+    build: ./pdf2htmlex
+    container_name: pdf2htmlex-prod
+    volumes:
+      - ./media:/app/media
     restart: unless-stopped
 
   nginx:

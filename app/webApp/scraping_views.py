@@ -4,9 +4,11 @@ Views for managing conference scraping operations.
 
 import os
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from datetime import datetime
+from django.conf import settings
 from django.http import JsonResponse, StreamingHttpResponse, HttpResponseForbidden
 from django.views import View
 from django.shortcuts import get_object_or_404
@@ -14,8 +16,6 @@ from django.contrib.auth.mixins import UserPassesTestMixin
 from django.utils import timezone
 from webApp.models import Conference
 
-# Add app to path
-STACK_SUFFIX = os.getenv("STACK_SUFFIX", "dev")
 
 
 class StartScrapingView(UserPassesTestMixin, View):
@@ -94,10 +94,7 @@ class StartScrapingView(UserPassesTestMixin, View):
             try:
                 # Construct the scraping command
                 cmd = [
-                    "docker",
-                    "exec",
-                    f"django-web-{STACK_SUFFIX}",
-                    "python",
+                    sys.executable,
                     "manage.py",
                     "scrape_conference",
                     conference.name,
@@ -126,10 +123,12 @@ class StartScrapingView(UserPassesTestMixin, View):
 
                     process = subprocess.Popen(
                         cmd,
+                        cwd=settings.BASE_DIR,
                         stdout=log_file,
                         stderr=subprocess.STDOUT,
                         text=True,
                         bufsize=1,
+                        start_new_session=True,
                     )
 
                     # Wait for completion
@@ -465,10 +464,7 @@ class CreateAndScrapeConferenceView(UserPassesTestMixin, View):
             try:
                 # Construct the scraping command
                 cmd = [
-                    "docker",
-                    "exec",
-                    f"django-web-{STACK_SUFFIX}",
-                    "python",
+                    sys.executable,
                     "manage.py",
                     "scrape_conference",
                     conference.name,
@@ -497,10 +493,12 @@ class CreateAndScrapeConferenceView(UserPassesTestMixin, View):
 
                     process = subprocess.Popen(
                         cmd,
+                        cwd=settings.BASE_DIR,
                         stdout=log_file,
                         stderr=subprocess.STDOUT,
                         text=True,
                         bufsize=1,
+                        start_new_session=True,
                     )
 
                     # Wait for completion
